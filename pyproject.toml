@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dbuniverse"
+version = "1.0.0"
+description = "Universal Database Visualizer, Explorer & Query Builder"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "PySide6>=6.6",
+    "SQLAlchemy>=2.0",
+    "sqlglot>=23.0",
+    "Pillow>=10.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+duckdb = ["duckdb"]
+postgres = ["psycopg2-binary"]
+mysql = ["pymysql"]
+sqlserver = ["pyodbc"]
+oracle = ["oracledb"]
+mongo = ["pymongo"]
+redis = ["redis"]
+
+[project.scripts]
+dbuniverse = "app.main:main"
+
+[tool.setuptools]
+py-modules = []
+packages = ["app", "core", "adapters", "visualization", "ui"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

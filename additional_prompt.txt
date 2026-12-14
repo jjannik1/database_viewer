@@ -1,0 +1,342 @@
+ADDITIONAL DEVELOPMENT PROMPT – DBUniverse
+Advanced Features, Intelligent Relationship Detection & Universal Database Compatibility
+
+You are already developing DBUniverse.
+
+I want to expand the project with the following additional capabilities.
+
+IMPORTANT:
+
+Do NOT restart the project.
+Do NOT replace the existing architecture unnecessarily.
+Do NOT delete or break existing functionality.
+Inspect the current project structure before making changes.
+Integrate these features into the existing application.
+Maintain compatibility with the current implementation.
+Implement actual working functionality, not visual placeholders.
+1. INTELLIGENT RELATIONSHIP DISCOVERY
+
+Add an advanced relationship discovery engine.
+
+The application should identify possible relationships even when the original database has no foreign key constraints.
+
+Analyze:
+
+Column names.
+Data types.
+Primary keys.
+Unique constraints.
+Indexes.
+Matching values.
+Naming conventions.
+Existing relationships.
+
+Example:
+
+TABLE: USERS
+
+id
+username
+email
+
+TABLE: INVOICES
+
+id
+user_id
+invoice_date
+total
+
+Even if no foreign key exists, suggest:
+
+INVOICES.user_id → USERS.id
+
+Show suggested relationships using a different visual style from confirmed foreign keys.
+
+Allow users to:
+
+Accept suggestions.
+Reject suggestions.
+Edit relationships.
+Create relationships manually.
+Save virtual relationships.
+
+Never automatically assume an inferred relationship is correct.
+
+2. ADVANCED VISUAL DATABASE EXPLORER
+
+Improve the visualization engine.
+
+Add:
+
+Automatic table positioning.
+Intelligent diagram organization.
+Relationship highlighting.
+Table grouping.
+Schema filtering.
+Search by table name.
+Search by column name.
+Show only tables connected to the selected table.
+Expand and collapse table contents.
+Hide individual columns.
+Highlight primary and foreign keys.
+Show relationship cardinality.
+Minimap for large databases.
+Multiple saved diagram layouts.
+
+The diagram must remain responsive when databases contain hundreds or thousands of tables.
+
+3. INTELLIGENT VISUAL QUERY BUILDER
+
+Improve the existing visual query builder.
+
+When users select fields from different tables, automatically determine the relationship path.
+
+Generate the necessary JOIN statements.
+
+Support:
+
+INNER JOIN.
+LEFT JOIN.
+RIGHT JOIN.
+FULL OUTER JOIN.
+CROSS JOIN.
+Multiple JOINs.
+Nested queries.
+Subqueries.
+GROUP BY.
+HAVING.
+ORDER BY.
+DISTINCT.
+Aggregate functions.
+UNION.
+UNION ALL.
+WHERE conditions.
+
+Add a visual interface for:
+
+Selecting columns.
+Adding filters.
+Changing join types.
+Creating aliases.
+Selecting sort order.
+Applying aggregate functions.
+Setting grouping conditions.
+
+If multiple valid join paths exist, ask the user to select one.
+
+Automatically update the generated query whenever the visual configuration changes.
+
+4. UNIVERSAL QUERY LANGUAGE ENGINE
+
+Expand support beyond traditional SQL.
+
+Implement a modular language adapter architecture.
+
+Each database adapter should define:
+
+Schema inspection.
+Table and collection discovery.
+Column or field discovery.
+Relationship metadata.
+Query generation.
+Query execution.
+Result formatting.
+
+Support SQL dialects independently.
+
+For NoSQL databases, implement appropriate query builders rather than pretending everything is SQL.
+
+Examples:
+
+MongoDB aggregation pipelines.
+Redis commands.
+Elasticsearch Query DSL.
+Cassandra CQL.
+
+The interface should remain consistent even when the underlying query language differs.
+
+5. RELATIONSHIP NAVIGATION
+
+Add the ability to navigate between related records.
+
+Example:
+
+A user selects a customer record.
+
+The application should allow them to navigate to:
+
+That customer's invoices.
+Their payments.
+Their orders.
+Related order items.
+
+Use actual database relationships or confirmed virtual relationships.
+
+Provide a visual navigation trail so users understand how they reached each record.
+
+6. ADVANCED DATABASE DOCUMENTATION
+
+Generate automatic database documentation.
+
+For every table, display:
+
+Description.
+Columns.
+Data types.
+Primary keys.
+Foreign keys.
+Indexes.
+Relationships.
+Record counts when available.
+Dependencies.
+
+Allow exporting documentation as:
+
+HTML.
+PDF.
+Markdown.
+JSON.
+7. DATABASE COMPARISON
+
+Add a schema comparison feature.
+
+Allow users to load two databases and compare:
+
+Tables.
+Columns.
+Data types.
+Primary keys.
+Foreign keys.
+Indexes.
+Relationships.
+Views.
+Stored procedures where supported.
+
+Visually highlight:
+
+Added objects.
+Removed objects.
+Modified objects.
+Changed relationships.
+
+Do not modify either database during comparison.
+
+8. DATA EXPLORATION IMPROVEMENTS
+
+Enhance the table data viewer.
+
+Add:
+
+Pagination.
+Advanced filtering.
+Sorting.
+Column visibility.
+Search within tables.
+NULL visualization.
+Data type formatting.
+Record inspection.
+Related record navigation.
+CSV export.
+JSON export.
+
+Use lazy loading and pagination for large datasets.
+
+Never load entire large tables into memory unnecessarily.
+
+9. DATABASE HEALTH AND ANALYSIS
+
+Add an optional database analysis module.
+
+Identify:
+
+Tables without primary keys.
+Potential orphaned records.
+Missing indexes.
+Suspicious relationships.
+Duplicate values in supposedly unique columns.
+Potentially inconsistent data types.
+Unusually large tables.
+
+Present findings as suggestions, not automatic modifications.
+
+Never change the database automatically.
+
+10. ADVANCED USER EXPERIENCE
+
+Improve the desktop interface.
+
+Add:
+
+Multiple database workspaces.
+Multiple diagram tabs.
+Multiple SQL editor tabs.
+Saved queries.
+Query history.
+Recently opened databases.
+Keyboard shortcuts.
+Dark and light themes.
+Configurable panels.
+Resizable interface sections.
+Search everywhere.
+
+Make the application feel like a professional database IDE.
+
+11. PERFORMANCE AND STABILITY
+
+Optimize the application for large databases.
+
+Implement:
+
+Background schema inspection.
+Asynchronous operations where appropriate.
+Lazy loading.
+Efficient relationship graph processing.
+Diagram virtualization where necessary.
+Caching of schema metadata.
+Cancellation of long-running operations.
+Progress indicators.
+Error handling and logging.
+
+Never freeze the interface while loading a large database.
+
+12. SECURITY
+
+Maintain strict data safety.
+
+Never execute generated queries automatically.
+Require explicit confirmation for execution.
+Use parameterized queries.
+Protect stored credentials.
+Avoid exposing passwords in logs.
+Make read-only access the default when possible.
+Clearly identify destructive operations.
+Never silently modify the original database.
+13. IMPLEMENTATION STRATEGY
+
+Before implementing anything:
+
+Inspect the existing source code.
+Identify which features already exist.
+Identify which features are incomplete.
+Identify architectural limitations.
+Plan how the new functionality integrates with the existing code.
+
+Implement features incrementally.
+
+Do not duplicate existing functionality.
+
+Do not create fake implementations just to make the interface look complete.
+
+Write tests for new functionality.
+
+Update documentation when necessary.
+
+FINAL OBJECTIVE
+
+DBUniverse should evolve into an advanced universal database exploration environment.
+
+The user should be able to open a database, visualize its complete structure, discover relationships, explore records, navigate connected data, select fields visually and generate database-specific queries automatically.
+
+The application should be powerful enough for professional database developers while remaining understandable to beginners.
+
+Continue working on the existing project and integrate these capabilities without disrupting the current development.

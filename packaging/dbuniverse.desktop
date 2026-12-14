@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=DBUniverse
+Comment=Universal Database Visualizer, Explorer & Query Builder
+Exec=/usr/bin/dbuniverse %f
+Icon=dbuniverse
+Terminal=false
+Categories=Development;Database;
+MimeType=application/x-sqlite3;
+StartupNotify=true

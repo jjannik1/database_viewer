@@ -1,0 +1,17 @@
+# DBUniverse core dependencies (Python 3.10+; developed on 3.14, Windows & Linux)
+PySide6>=6.6
+SQLAlchemy>=2.0
+sqlglot>=23.0
+Pillow>=10.0        # PNG diagram export (SVG/PDF export work without it)
+
+# Optional database drivers — install only the ones you connect to:
+# pip install duckdb                 # DuckDB files
+# pip install psycopg2-binary        # PostgreSQL / CockroachDB
+# pip install pymysql                # MySQL / MariaDB
+# pip install pyodbc                 # SQL Server (ODBC) / Access (.mdb/.accdb, Windows driver)
+# pip install oracledb               # Oracle
+# pip install pymongo                # MongoDB
+# pip install redis                  # Redis
+# pip install elasticsearch          # Elasticsearch
+# pip install cassandra-driver       # Apache Cassandra (CQL)
+# pip install keyring                # remember connection passwords in the OS keyring

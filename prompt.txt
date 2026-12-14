@@ -1,0 +1,525 @@
+PROJECT: DBUniverse
+Universal Database Visualizer, Explorer & Query Builder
+
+Act as a senior software architect, database engineer, UI/UX designer and full-stack developer.
+
+Your task is to design and develop a complete, professional desktop application called DBUniverse.
+
+The application must work on Windows and Linux.
+
+The goal is to create a universal database exploration tool that can load database files, connect to database servers, visualize their complete structures, explore relationships between tables and automatically generate queries through a visual interface.
+
+This must be a real, functional application, not a prototype or UI mockup.
+
+1. CORE CONCEPT
+
+DBUniverse should transform databases into interactive visual diagrams.
+
+When a user opens a database, the application must:
+
+Detect the database type automatically whenever possible.
+Read its complete schema.
+Identify every table, column, index, primary key and foreign key.
+Identify relationships between tables.
+Generate an interactive visual representation.
+Display all tables as individual visual cards.
+Connect related tables with relationship lines.
+Allow users to select columns and generate queries automatically.
+
+The application should make complex databases understandable without requiring users to manually write SQL.
+
+2. DATABASE SUPPORT
+
+Design a modular database adapter architecture.
+
+Support as many database systems as reasonably possible.
+
+Initial targets:
+
+SQL databases:
+
+SQLite
+MySQL
+MariaDB
+PostgreSQL
+Microsoft SQL Server
+Oracle
+IBM DB2
+Firebird
+CockroachDB
+DuckDB
+H2
+HSQLDB
+
+Other database systems:
+
+MongoDB
+Redis
+Cassandra
+Elasticsearch
+Snowflake
+BigQuery
+ClickHouse
+Apache Hive
+
+File formats:
+
+.db
+.sqlite
+.sqlite3
+.mdb
+.accdb
+Database-specific backup or export formats where supported.
+
+Important: Not every database is a single portable file.
+
+The application must distinguish between:
+
+Local database files.
+Remote database connections.
+Database backup files.
+Database exports.
+
+Never pretend that an unsupported file format can be opened directly.
+
+Create a plugin architecture so additional database adapters can be implemented without rewriting the application.
+
+3. DATABASE VISUALIZATION ENGINE
+
+This is the most important component.
+
+When a database is loaded, generate an interactive ER diagram.
+
+Every table must appear as an individual visual component.
+
+Example:
+
+CUSTOMERS
+🔑 customer_id INTEGER first_name VARCHAR last_name VARCHAR email VARCHAR
+ORDERS
+🔑 order_id INTEGER 🔗 customer_id INTEGER order_date DATETIME total DECIMAL
+ORDER_ITEMS
+🔑 item_id INTEGER 🔗 order_id INTEGER 🔗 product_id INTEGER quantity INTEGER
+
+Connect tables through visual relationship lines.
+
+Display:
+
+Primary keys.
+Foreign keys.
+Unique constraints.
+Nullable columns.
+Column data types.
+Indexes.
+One-to-one relationships.
+One-to-many relationships.
+Many-to-many relationships.
+
+Use Crow's Foot notation.
+
+Users must be able to:
+
+Zoom in and out.
+Pan around the diagram.
+Drag tables.
+Resize table cards.
+Search tables and columns.
+Collapse and expand tables.
+Hide individual columns.
+Highlight connected tables.
+Automatically organize the diagram.
+Select multiple tables.
+Save diagram layouts.
+Export diagrams as SVG, PNG and PDF.
+
+For databases with hundreds or thousands of tables, provide intelligent layout and filtering to prevent the diagram from becoming unusable.
+
+4. AUTOMATIC RELATIONSHIP DETECTION
+
+Read actual database constraints first.
+
+Use:
+
+Foreign keys.
+Primary keys.
+Unique constraints.
+Database metadata.
+
+When foreign keys are missing, provide optional relationship suggestions based on:
+
+Matching column names.
+Matching data types.
+Naming conventions.
+Existing indexes.
+Data profiling.
+
+Clearly distinguish confirmed relationships from inferred relationships.
+
+Never silently treat inferred relationships as guaranteed.
+
+Allow users to create virtual relationships manually.
+
+5. VISUAL QUERY BUILDER
+
+This is another fundamental feature.
+
+Users should be able to generate complete queries without writing code manually.
+
+Workflow:
+
+User opens the visual database diagram.
+User clicks a table.
+User selects individual columns.
+User selects columns from other connected tables.
+The application determines possible join paths.
+The application automatically generates the SQL query.
+
+Example selection:
+
+CUSTOMERS:
+
+first_name
+last_name
+
+ORDERS:
+
+order_date
+total
+
+ORDER_ITEMS:
+
+quantity
+
+Automatically generate:
+
+SELECT customers.first_name, customers.last_name, orders.order_date, orders.total, order_items.quantity FROM customers INNER JOIN orders ON customers.customer_id = orders.customer_id INNER JOIN order_items ON orders.order_id = order_items.order_id;
+
+The SQL must update immediately when the user changes their selection.
+
+Support:
+
+INNER JOIN
+LEFT JOIN
+RIGHT JOIN
+FULL OUTER JOIN
+CROSS JOIN
+Multiple joins.
+Nested queries.
+Subqueries.
+GROUP BY.
+HAVING.
+ORDER BY.
+DISTINCT.
+LIMIT / TOP.
+WHERE conditions.
+Aggregate functions.
+Aliases.
+UNION and UNION ALL.
+
+Allow users to change join types visually by clicking the relationship line.
+
+If multiple valid relationship paths exist, show the available paths and let the user choose.
+
+Never invent joins.
+
+6. MULTIPLE QUERY LANGUAGES
+
+The application must generate code for the selected database dialect.
+
+Examples:
+
+PostgreSQL SQL.
+MySQL SQL.
+SQLite SQL.
+Microsoft SQL Server T-SQL.
+Oracle SQL.
+MariaDB SQL.
+DuckDB SQL.
+
+Create a dialect abstraction layer.
+
+The visual query builder should produce an internal query representation first, then translate that representation into the selected dialect.
+
+Do not simply replace SQL keywords with strings.
+
+Use proper dialect-aware parsing and generation.
+
+Allow users to:
+
+Change the target SQL dialect.
+View the generated query.
+Copy the query.
+Save queries.
+Export queries as files.
+Execute queries when connected to a database.
+Format generated SQL.
+
+Display syntax highlighting.
+
+7. TABLE DATA EXPLORER
+
+Users should be able to double-click any table.
+
+Open a data viewer showing:
+
+All columns.
+Database records.
+Pagination.
+Sorting.
+Filtering.
+Search.
+Column visibility.
+NULL values.
+Data types.
+Row counts.
+
+Never load millions of rows into memory simultaneously.
+
+Use pagination and lazy loading.
+
+Allow users to inspect records and navigate to related records in other tables.
+
+8. SQL EDITOR
+
+Include a built-in SQL editor.
+
+Features:
+
+Syntax highlighting.
+Autocomplete.
+Table suggestions.
+Column suggestions.
+SQL formatting.
+Error highlighting.
+Multiple query tabs.
+Query execution.
+Query history.
+Execution time.
+Result grids.
+CSV and JSON exports.
+
+Autocomplete must understand the currently selected database and its schema.
+
+9. DATABASE FILE LOADER
+
+Create a simple drag-and-drop database loader.
+
+Users should be able to:
+
+Drag a database file into the application.
+Browse for a file.
+Open recent databases.
+Connect to remote databases.
+Save connection profiles.
+Reconnect to previous databases.
+
+Detect database file types using file signatures and appropriate database libraries rather than relying exclusively on file extensions.
+
+Open databases in read-only mode by default when appropriate.
+
+Never modify the original database during schema inspection.
+
+10. USER INTERFACE
+
+Create a modern, professional desktop interface.
+
+Visual inspiration:
+
+JetBrains IDEs.
+DBeaver.
+Visual Studio Code.
+Modern database administration software.
+
+Main layout:
+
+LEFT SIDEBAR:
+
+Database connections.
+Database schemas.
+Tables.
+Views.
+Indexes.
+Functions.
+Procedures.
+
+CENTER:
+
+Interactive database visualization canvas.
+Table cards.
+Relationship connections.
+
+BOTTOM:
+
+SQL editor.
+Generated query.
+Query execution results.
+
+RIGHT SIDEBAR:
+
+Selected table information.
+Column properties.
+Relationship details.
+Selected fields.
+Join configuration.
+
+Include:
+
+Dark theme.
+Light theme.
+Customizable interface.
+Keyboard shortcuts.
+Resizable panels.
+Multiple workspace tabs.
+11. ADDITIONAL FEATURES
+
+Implement:
+
+DATABASE SEARCH: Search across all tables, columns and database objects.
+
+SCHEMA COMPARISON: Compare two database schemas and visualize differences.
+
+DATABASE DOCUMENTATION: Generate documentation describing tables, columns, keys and relationships.
+
+QUERY HISTORY: Save previously generated and executed queries.
+
+DATA RELATIONSHIP EXPLORER: Click a record and navigate to related records through foreign keys.
+
+DIAGRAM FILTERING: Show only tables connected to a selected table.
+
+AUTOMATIC LAYOUT: Organize tables into logical groups.
+
+EXPORT: Export database diagrams and schema documentation.
+
+12. TECHNICAL ARCHITECTURE
+
+Build a modular, maintainable application.
+
+Recommended stack:
+
+Python for the backend.
+PySide6 for the desktop interface.
+SQLAlchemy for database connectivity and metadata inspection where supported.
+NetworkX for relationship graph processing.
+Graphviz or an equivalent graph-layout engine.
+SQLGlot for SQL dialect parsing and generation where supported.
+SQLite for application settings and saved workspace information.
+
+Keep database adapters independent.
+
+Suggested architecture:
+
+DBUniverse/ app/ main.py application.py
+
+core/
+    database_manager.py
+    schema_inspector.py
+    relationship_engine.py
+    query_builder.py
+    dialect_manager.py
+
+adapters/
+    sqlite/
+    mysql/
+    postgresql/
+    sqlserver/
+    oracle/
+    mongodb/
+    redis/
+
+visualization/
+    diagram_engine.py
+    table_cards.py
+    relationship_lines.py
+    layout_engine.py
+
+query/
+    visual_builder.py
+    sql_generator.py
+    sql_editor.py
+
+ui/
+    main_window.py
+    sidebar.py
+    diagram_view.py
+    table_viewer.py
+    connection_dialog.py
+
+resources/
+    icons/
+    themes/
+
+tests/
+
+
+Adjust the architecture where necessary.
+
+13. SECURITY AND DATA INTEGRITY
+
+Security is mandatory.
+
+Never execute generated queries automatically.
+Require explicit user confirmation before executing queries.
+Use parameterized queries for user-supplied values.
+Protect connection credentials.
+Avoid exposing passwords in logs.
+Default to read-only connections when possible.
+Clearly identify destructive SQL operations.
+Never alter the original database during visualization.
+Provide transaction safeguards.
+Do not silently execute schema modifications.
+14. DEVELOPMENT REQUIREMENTS
+
+Develop this as an actual application.
+
+Do not create a static mockup.
+
+Do not leave buttons without functionality.
+
+Do not implement fake database connections.
+
+Do not hardcode demonstration tables as if they were real database contents.
+
+Every supported adapter must have actual metadata inspection functionality.
+
+Build the application in stages:
+
+STAGE 1: Working desktop application, database file loader and SQLite adapter.
+
+STAGE 2: Schema inspection and complete interactive ER visualization.
+
+STAGE 3: Automatic relationship detection.
+
+STAGE 4: Visual query builder and SQL generation.
+
+STAGE 5: Additional SQL database adapters.
+
+STAGE 6: SQL editor and data explorer.
+
+STAGE 7: Additional database systems, optimization and advanced features.
+
+STAGE 8: Packaging for Windows and Linux.
+
+Create automated tests for every major component.
+
+Include installation instructions, dependencies and build scripts.
+
+Generate a Windows executable installer and a Linux distributable.
+
+15. FINAL OBJECTIVE
+
+The finished application should allow someone to open virtually any supported database and immediately understand its entire structure.
+
+A user should be able to visually explore tables, understand their relationships, select columns from multiple tables, and automatically generate correct database-specific queries.
+
+The application should feel like a combination of:
+
+A professional database IDE.
+An interactive ER diagram editor.
+A visual SQL query builder.
+A universal database explorer.
+
+Prioritize reliability, extensibility, usability and accurate SQL generation.
+
+Start by designing the architecture and implementing a complete working MVP.
+
+Do not attempt to implement every database adapter simultaneously. Build a working foundation first, then expand the supported systems.
