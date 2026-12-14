@@ -14,6 +14,7 @@ Example from the spec:
 from __future__ import annotations
 from dataclasses import dataclass, field
 from core.dialect_manager import get_dialect, quote_ident, quote_qualified
+from core.function_catalog import render_function_expr
 from core.models import Relationship, Schema
 from core.relationship_engine import NoJoinPathError, all_paths, find_join_path
 from core.sql_utils import literal
@@ -28,6 +29,11 @@ class SelectedColumn:
     column: str
     alias: str = ""
     aggregate: str = ""  # COUNT/SUM/...
+    # Scalar function wrapping the column (or its aggregate), e.g.
+    # UPPER(name), ROUND(total, 2), ABS(SUM(x)). Extra literal arguments
+    # beyond the column live in function_args (rendered/bound like values).
+    function: str = ""
+    function_args: list = field(default_factory=list)
 
     @property
     def key(self) -> tuple[str, str]:
@@ -58,6 +64,11 @@ class WhereClause:
     # ``<col> <operator> (<subquery SQL>)`` and ``value`` is ignored.
     # The subquery is a full QuerySpec (its own WHERE/GROUP BY/... apply).
     subquery: object = None  # QuerySpec | None (forward ref)
+    # Scalar function applied to the column before comparing, e.g.
+    # WHERE UPPER(name) = 'ADA' or WHERE YEAR(order_date) = 2026.
+    # Aggregates here are an error (see core.function_catalog validation).
+    function: str = ""
+    function_args: list = field(default_factory=list)
 
 
 @dataclass
@@ -204,6 +215,10 @@ def generate_sql(spec: QuerySpec, dialect: str | None = None,
         expr = quote_qualified(s.table, s.column, d_id)
         if s.aggregate:
             expr = f"{s.aggregate}({expr})"
+        if getattr(s, "function", ""):
+            expr = render_function_expr(
+                s.function, expr, d_id,
+                [_lit(a) for a in (getattr(s, "function_args", []) or [])])
         if s.alias:
             expr += f" AS {quote_ident(s.alias, d_id)}"
         sel_parts.append(expr)
@@ -245,6 +260,10 @@ def generate_sql(spec: QuerySpec, dialect: str | None = None,
         conds = []
         for w in spec.where:
             col = quote_qualified(w.table, w.column, d_id)
+            if getattr(w, "function", ""):
+                col = render_function_expr(
+                    w.function, col, d_id,
+                    [_lit(a) for a in (getattr(w, "function_args", []) or [])])
             if getattr(w, "subquery", None) is not None:
                 op = w.operator.upper()
                 if op not in ("IN", "NOT IN", "=", "<>", "<", "<=", ">", ">="):

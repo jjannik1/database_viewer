@@ -5,6 +5,7 @@ from PySide6.QtCore import Qt, QStringListModel
 from PySide6.QtGui import (QColor, QFont, QSyntaxHighlighter,
                            QTextCharFormat, QTextCursor)
 from PySide6.QtWidgets import QCompleter, QPlainTextEdit, QListView
+from core.function_catalog import functions_for_dialect, render_name as fn_render_name
 from core.models import Schema
 from core.sql_utils import SQL_KEYWORDS
 
@@ -46,20 +47,37 @@ class SqlEditor(QPlainTextEdit):
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.highlighter = SqlHighlighter(self.document(), dark)
         self._completer: QCompleter | None = None
+        self._dialect = "sqlite"
+        self._schema: Schema | None = None
         self._words: list[str] = list(SQL_KEYWORDS)
         self._install_completer()
 
     def set_dark(self, dark: bool):
         self.highlighter = SqlHighlighter(self.document(), dark)
 
-    def set_schema(self, schema: Schema | None):
+    def set_dialect(self, dialect: str):
+        """Dialect whose functions (spellings/descriptions) complete here."""
+        self._dialect = dialect or "sqlite"
+        self._refresh_words()
+
+    def _refresh_words(self):
         words = list(SQL_KEYWORDS)
+        schema = self._schema
         if schema:
             words += [t.name for t in schema.tables]
             words += schema.all_column_names()
             words += [f"{t.name}.{c.name}" for t in schema.tables for c in t.columns]
+        # every function of the current dialect, in that dialect's spelling
+        words += [fn_render_name(s, self._dialect) for s in functions_for_dialect(self._dialect)]
+        words += [s.id for s in functions_for_dialect(self._dialect)]
         self._words = sorted(set(words))
         self._install_completer()
+
+    def set_schema(self, schema: Schema | None):
+        self._schema = schema
+        if schema is not None and getattr(schema, "dialect", None):
+            self._dialect = schema.dialect
+        self._refresh_words()
 
     def _install_completer(self):
         if self._completer is not None:

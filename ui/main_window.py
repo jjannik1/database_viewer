@@ -28,6 +28,12 @@ from core.dialect_manager import list_dialects, quote_ident
 from core.documentation import (documentation_to_pdf, schema_to_html,
                                 schema_to_json, schema_to_markdown)
 from core.health import analyze_schema
+from core.function_catalog import (categories_for_dialect,
+                                   function_description_text,
+                                   functions_for_dialect, get_function,
+                                   lint_sql, render_name as fn_render_name,
+                                   search_functions, validate_function,
+                                   validate_query_functions)
 from core.models import Relationship, Schema
 from core.schema_serialize import schema_from_dict, schema_to_dict
 from core.query_builder import (AGGREGATES, JOIN_TYPES, JoinSpec, OrderClause,
@@ -193,11 +199,14 @@ class MainWindow(QMainWindow):
         self._selection: dict[str, list[str]] = {}     # ordered
         self._aggregates: dict[tuple, str] = {}
         self._aliases: dict[tuple, str] = {}
+        # per-field scalar function wrapper: (table, col) -> (function_id, [extra args])
+        self._sel_functions: dict[tuple, tuple[str, list]] = {}
         self._where: list[WhereClause] = []
         self._group_by: list[tuple] = []
         self._order_by: list[OrderClause] = []
         self._join_overrides: dict[tuple, str] = {}
         self._spec = None
+        self._function_issues: list = []
         self._last_cols: list[str] = []
         self._last_rows: list[tuple] = []
         self._dark = self.store.get_setting("theme", "dark") != "light"
@@ -266,6 +275,7 @@ class MainWindow(QMainWindow):
 
         # right -----------------------------------------------------------
         right_scroll = QScrollArea()
+        self._right_scroll = right_scroll  # lets ƒx buttons scroll pickers into view
         right_scroll.setWidgetResizable(True)
         right = QWidget()
         rl = QVBoxLayout(right)
@@ -279,8 +289,16 @@ class MainWindow(QMainWindow):
         self._dialect_box = QComboBox()
         for did, disp in list_dialects():
             self._dialect_box.addItem(disp, did)
-        self._dialect_box.currentIndexChanged.connect(lambda _: self._rebuild_query())
+        self._dialect_box.currentIndexChanged.connect(lambda _: self._on_dialect_changed())
         bl.addWidget(QLabel("SQL dialect:")); bl.addWidget(self._dialect_box)
+        # Prominent entry point — the pickers themselves live further down
+        # this (scrollable) panel, next to the selected-field and WHERE rows.
+        fn_top_btn = QPushButton("ƒx Functions reference & pickers ↓")
+        fn_top_btn.setToolTip("Open the function reference for the current dialect, or jump to the "
+                              "function pickers in this panel: wrap a selected field (e.g. UPPER(name)) "
+                              "or a WHERE column (e.g. YEAR(order_date) = 2026).")
+        fn_top_btn.clicked.connect(lambda: self._show_function_controls(open_dialog=True))
+        bl.addWidget(fn_top_btn)
         self._distinct_cb = QCheckBox("DISTINCT")
         self._distinct_cb.toggled.connect(lambda _: self._rebuild_query())
         bl.addWidget(self._distinct_cb)
@@ -302,6 +320,29 @@ class MainWindow(QMainWindow):
         self._alias_edit.editingFinished.connect(self._on_alias_changed)
         agg_row.addWidget(self._agg_box); agg_row.addWidget(self._alias_edit)
         bl.addWidget(self._agg_row_widget(agg_row))
+        # scalar function wrapping the selected field (e.g. UPPER(name))
+        bl.addWidget(QLabel("Function ƒx wrapping selected field (SELECT):"))
+        fn_row = QHBoxLayout()
+        self._fn_box = QComboBox()
+        self._fn_box.setEditable(True)
+        self._fn_box.setToolTip("Scalar function applied to the selected field, e.g. UPPER(name), ROUND(total, 2). "
+                                "Type a name to test validation, or pick one — descriptions appear below.")
+        self._fn_box.currentTextChanged.connect(lambda _t: self._on_fn_changed())
+        self._fn_args_edit = QLineEdit()
+        self._fn_args_edit.setPlaceholderText("Extra args, comma-sep (e.g. 2 or ' ', 'x')…")
+        self._fn_args_edit.editingFinished.connect(self._on_fn_args_changed)
+        fn_ref_btn = QPushButton("ƒx Reference…")
+        fn_ref_btn.clicked.connect(lambda: self._function_reference_dialog("select"))
+        fn_row.addWidget(self._fn_box, 1); fn_row.addWidget(self._fn_args_edit, 1); fn_row.addWidget(fn_ref_btn)
+        bl.addWidget(self._agg_row_widget(fn_row))
+        self._fn_desc = QLabel("")
+        self._fn_desc.setWordWrap(True)
+        self._fn_desc.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        bl.addWidget(self._fn_desc)
+        self._fn_warn = QLabel("")
+        self._fn_warn.setWordWrap(True)
+        self._fn_warn.setStyleSheet("color:#f38ba8;")
+        bl.addWidget(self._fn_warn)
         # where / group / order / having / union
         bl.addWidget(self._mini_builder())
         self._joins_list = QListWidget()
@@ -382,6 +423,25 @@ class MainWindow(QMainWindow):
         add_where.clicked.connect(self._add_where)
         row.addWidget(self._field_combo, 1); row.addWidget(self._op_combo); row.addWidget(self._where_val, 1); row.addWidget(add_where)
         lay.addLayout(row)
+        # optional scalar function on the WHERE column, e.g. UPPER(name) = 'ADA'
+        fnw_row = QHBoxLayout()
+        fnw_row.addWidget(QLabel("WHERE function ƒx:"))
+        self._gw_fn_box = QComboBox()
+        self._gw_fn_box.setEditable(True)
+        self._gw_fn_box.setToolTip("Function applied to the WHERE column before comparing — "
+                                   "e.g. UPPER(name) = 'ADA', YEAR(order_date) = 2026. "
+                                   "Aggregates (SUM/COUNT/…) are rejected here; use HAVING.")
+        self._gw_fn_box.currentTextChanged.connect(lambda _t: self._update_where_fn_desc())
+        self._gw_fn_args_edit = QLineEdit()
+        self._gw_fn_args_edit.setPlaceholderText("Extra fn args… (e.g. 2)")
+        self._gw_fn_args_edit.setMaximumWidth(150)
+        gw_ref_btn = QPushButton("ƒx …")
+        gw_ref_btn.clicked.connect(lambda: self._function_reference_dialog("where"))
+        fnw_row.addWidget(self._gw_fn_box, 1); fnw_row.addWidget(self._gw_fn_args_edit); fnw_row.addWidget(gw_ref_btn)
+        lay.addLayout(fnw_row)
+        self._gw_fn_desc = QLabel("")
+        self._gw_fn_desc.setWordWrap(True)
+        lay.addWidget(self._gw_fn_desc)
         self._where_list = QListWidget(); lay.addWidget(self._where_list)
         del_row = QHBoxLayout()
         for txt, slot in [("✕ Remove WHERE", self._remove_where),
@@ -541,6 +601,11 @@ class MainWindow(QMainWindow):
         for txt, slot in [("Run Database Health Check…", self._run_health_check),
                           ("Analyze Values for Relationships…", self._analyze_values)]:
             a = QAction(txt, self); a.triggered.connect(slot); analysis_m.addAction(a)
+        functions_m = m.addMenu("Functions")
+        a = QAction("Function Reference (ƒx)…", self)
+        a.triggered.connect(lambda: self._function_reference_dialog("select")); functions_m.addAction(a)
+        a = QAction("Functions in WHERE clause…", self)
+        a.triggered.connect(lambda: self._function_reference_dialog("where")); functions_m.addAction(a)
         help_m = m.addMenu("Help")
         a = QAction("About DBUniverse", self); a.triggered.connect(self._about); help_m.addAction(a)
         a = QAction("Keyboard Shortcuts", self); a.triggered.connect(self._shortcuts_dialog); help_m.addAction(a)
@@ -552,6 +617,7 @@ class MainWindow(QMainWindow):
         for txt, slot in [("📂 Open", self._open_file_dialog),
                           ("🌐 Connect", self._connect_dialog),
                           ("✨ Auto-layout", self._auto_layout),
+                          ("ƒx Functions", lambda: self._show_function_controls(open_dialog=True)),
                           ("▶ Run SQL", self._execute_active_editor),
                           ("🌙/☀ Theme", self._toggle_theme)]:
             a = QAction(txt, self); a.triggered.connect(slot); tb.addAction(a)
@@ -713,6 +779,7 @@ class MainWindow(QMainWindow):
             {r.id for r in self._inferred}
         self._preferred_paths = {}
         self._selection, self._aggregates, self._aliases = {}, {}, {}
+        self._sel_functions = {}
         self._where, self._group_by, self._order_by = [], [], []
         self._join_overrides = {}
         self._where_list.clear(); self._group_list.clear()
@@ -728,8 +795,10 @@ class MainWindow(QMainWindow):
         self._populate_tree()
         self._refresh_relationship_list()
         self._refresh_field_combo()
+        self._refresh_fn_combos()
         for ed in self._all_editors():
             ed.set_schema(schema)
+            ed.set_dialect(schema.dialect or self._current_dialect())
         infer_note = f" · {len(self._inferred)} inferred suggestion(s) available" if self._inferred else ""
         virt_note = f" · {len(self._virtual)} saved virtual relationship(s)" if self._virtual else ""
         self.statusBar().showMessage(
@@ -869,6 +938,14 @@ class MainWindow(QMainWindow):
         self._alias_edit.blockSignals(True)
         self._alias_edit.setText(self._aliases.get(keys[row], ""))
         self._alias_edit.blockSignals(False)
+        fn_id, fn_args = self._sel_functions.get(keys[row], ("", []))
+        self._fn_box.blockSignals(True)
+        self._set_fn_combo(self._fn_box, fn_id)
+        self._fn_box.blockSignals(False)
+        self._fn_args_edit.blockSignals(True)
+        self._fn_args_edit.setText(", ".join(str(a) for a in fn_args))
+        self._fn_args_edit.blockSignals(False)
+        self._update_fn_desc()
 
     def _selected_key(self):
         row = self._sel_list.currentRow()
@@ -890,6 +967,330 @@ class MainWindow(QMainWindow):
             else:
                 self._aliases.pop(k, None)
             self._rebuild_query()
+
+    # -------------------------------------------------------- function picker
+    @staticmethod
+    def _coerce_value(v):
+        if isinstance(v, (int, float)):
+            return v
+        s = str(v).strip()
+        if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+            return s[1:-1]
+        try:
+            return int(s)
+        except (TypeError, ValueError):
+            try:
+                return float(s)
+            except (TypeError, ValueError):
+                return s
+
+    @classmethod
+    def _parse_fn_args(cls, text):
+        text = (text or "").strip()
+        if not text:
+            return []
+        return [cls._coerce_value(p) for p in text.split(",") if p.strip() != ""]
+
+    def _current_dialect(self) -> str:
+        return self._dialect_box.currentData() or "sqlite"
+
+    @staticmethod
+    def _fn_display(spec, dialect) -> str:
+        """Picker label: distinguish COUNT from COUNT(DISTINCT …) (both
+        render as COUNT in some dialects); otherwise the dialect spelling."""
+        if spec.id == "count_distinct":
+            return spec.name
+        return fn_render_name(spec, dialect)
+
+    def _show_function_controls(self, open_dialog=False):
+        """Scroll the right panel so the function pickers are in view (they
+        sit below the fold in the tall builder panel), then optionally open
+        the reference dialog."""
+        if hasattr(self, "_right_scroll") and hasattr(self, "_fn_box"):
+            self._right_scroll.ensureWidgetVisible(self._fn_box, 0, 140)
+            self._fn_box.setFocus()
+        if open_dialog:
+            self._function_reference_dialog("select")
+
+    def _populate_fn_combo(self, combo, dialect=None):
+        """(Re)fill an editable function combo for `dialect`, preserving the
+        current function id when it still exists there."""
+        dialect = dialect or self._current_dialect()
+        cur = self._fn_combo_value(combo) if combo.count() else ""
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("(none)", "")
+        for spec in functions_for_dialect(dialect, builder_only=True):
+            combo.addItem(self._fn_display(spec, dialect), spec.id)
+        combo.blockSignals(False)
+        self._set_fn_combo(combo, cur, quiet=True)
+
+    def _set_fn_combo(self, combo, fn_id, quiet=False):
+        if not quiet:
+            combo.blockSignals(True)
+        try:
+            if fn_id:
+                idx = combo.findData(fn_id)
+                if idx >= 0:
+                    combo.setCurrentIndex(idx)
+                    return
+                spec = get_function(fn_id, self._current_dialect())
+                combo.setCurrentText(fn_render_name(spec, self._current_dialect())
+                                     if spec else str(fn_id))
+            else:
+                combo.setCurrentText("(none)")
+        finally:
+            if not quiet:
+                combo.blockSignals(False)
+
+    @staticmethod
+    def _fn_combo_value(combo) -> str:
+        """Canonical function id typed/picked in an editable combo ('' = none).
+
+        The visible text is authoritative: a typed-but-unknown name must be
+        returned verbatim so validation can flag it as an unknown function
+        (Qt's currentData() would otherwise still report the previous item)."""
+        if combo is None:
+            return ""
+        text = (combo.currentText() or "").strip()
+        if not text or text == "(none)":
+            return ""
+        for i in range(combo.count()):
+            if (combo.itemText(i) or "").upper() == text.upper():
+                data = combo.itemData(i)
+                return str(data) if data else text
+        spec = get_function(text)
+        return spec.id if spec else text
+
+    def _refresh_fn_combos(self):
+        dialect = self._current_dialect()
+        if hasattr(self, "_fn_box"):
+            self._populate_fn_combo(self._fn_box, dialect)
+        if hasattr(self, "_gw_fn_box"):
+            self._populate_fn_combo(self._gw_fn_box, dialect)
+        # restore the selected field's function (populate preserves by id,
+        # but the row may have changed)
+        k = self._selected_key()
+        if k and hasattr(self, "_fn_box"):
+            fn_id, _args = self._sel_functions.get(k, ("", []))
+            self._fn_box.blockSignals(True)
+            self._set_fn_combo(self._fn_box, fn_id, quiet=True)
+            self._fn_box.blockSignals(False)
+        self._update_fn_desc()
+        self._update_where_fn_desc()
+
+    def _col_type(self, table, column):
+        if not self.schema or not table or not column:
+            return None
+        t = self.schema.table(table)
+        if t is None:
+            return None
+        c = t.column(column)
+        return c.data_type if c else None
+
+    def _update_fn_desc(self, show_warn=True):
+        if not hasattr(self, "_fn_desc"):
+            return
+        dialect = self._current_dialect()
+        fn = self._fn_combo_value(self._fn_box)
+        if not fn:
+            self._fn_desc.setText("No function — the field is used as-is. Pick e.g. UPPER, ROUND or YEAR, "
+                                  "or press ƒx Reference… for descriptions of every function in "
+                                  f"{dialect}.")
+            if show_warn:
+                self._fn_warn.setText("")
+            return
+        spec = get_function(fn, dialect)
+        if spec is None:
+            self._fn_desc.setText(f"“{fn}” is not in the {dialect} function catalogue.")
+        else:
+            self._fn_desc.setText(function_description_text(spec, dialect))
+        if show_warn:
+            k = self._selected_key()
+            ct = self._col_type(k[0], k[1]) if k else None
+            argc = 1 + len(self._parse_fn_args(self._fn_args_edit.text()))
+            issues = validate_function(dialect, fn, "select", argc, ct, check_builder=True)
+            errs = [i for i in issues if i.severity == "error"]
+            warns = [i for i in issues if i.severity != "error"]
+            if errs:
+                self._fn_warn.setText("⚠ " + " ".join(str(i) for i in errs))
+            elif warns:
+                self._fn_warn.setText("⚠ " + " ".join(str(i) for i in warns))
+            else:
+                self._fn_warn.setText("")
+
+    def _update_where_fn_desc(self):
+        if not hasattr(self, "_gw_fn_desc"):
+            return
+        dialect = self._current_dialect()
+        fn = self._fn_combo_value(self._gw_fn_box)
+        if not fn:
+            self._gw_fn_desc.setText("No WHERE function — the column is compared directly "
+                                     "(e.g. name = 'Ada').")
+            return
+        spec = get_function(fn, dialect)
+        if spec is None:
+            self._gw_fn_desc.setText(f"⚠ “{fn}” is unknown in {dialect} — it will be flagged when you add the condition.")
+            return
+        kind = "aggregate — NOT allowed in WHERE (use HAVING)" if spec.aggregate else "scalar function"
+        self._gw_fn_desc.setText(
+            f"{fn_render_name(spec, dialect)} ({kind}): {spec.description} Example: {spec.example}")
+
+    def _on_fn_changed(self):
+        fn = self._fn_combo_value(self._fn_box)
+        k = self._selected_key()
+        if k is None:
+            # No field row clicked yet: fall back to the first selected field
+            # so picking a function is never silently ignored.
+            keys = [(t, c) for t, cols in self._selection.items() for c in cols]
+            if keys:
+                k = keys[0]
+                self._sel_list.blockSignals(True)
+                self._sel_list.setCurrentRow(0)
+                self._sel_list.blockSignals(False)
+        if k:
+            if fn:
+                _old, args = self._sel_functions.get(k, ("", []))
+                typed = self._parse_fn_args(self._fn_args_edit.text())
+                self._sel_functions[k] = (fn, typed if self._fn_args_edit.text().strip() else list(args))
+            else:
+                self._sel_functions.pop(k, None)
+            self._on_sel_row_changed(self._sel_list.currentRow())
+        self._update_fn_desc()
+        self._rebuild_query()
+
+    def _on_fn_args_changed(self):
+        k = self._selected_key()
+        if k and k in self._sel_functions:
+            fn, _args = self._sel_functions[k]
+            self._sel_functions[k] = (fn, self._parse_fn_args(self._fn_args_edit.text()))
+        self._update_fn_desc()
+        self._rebuild_query()
+
+    def _on_dialect_changed(self):
+        dialect = self._current_dialect()
+        if hasattr(self, "_fn_box"):
+            self._refresh_fn_combos()
+        for ed in (self._all_editors() if hasattr(self, "_editor_tabs") else []):
+            ed.set_dialect(dialect)
+        self._rebuild_query()
+
+    def _function_issues_text(self, issues) -> str:
+        return "\n".join(f"• {i.message} {i.suggestion}".strip() for i in issues)
+
+    def _show_function_errors(self, issues, title="Function error(s)"):
+        """Surface validation errors (identification requirement): inline
+        warning + status bar + dialog. Returns True when errors exist."""
+        errors = [i for i in issues if i.severity == "error"]
+        if not errors:
+            return False
+        text = self._function_issues_text(errors)
+        self._gen_warn.setText("⚠ " + text.replace("\n", " "))
+        if hasattr(self, "_fn_warn"):
+            self._fn_warn.setText("⚠ " + text.replace("\n", " "))
+        self.statusBar().showMessage(f"{title} — query not executed. See Generated Query tab.")
+        QMessageBox.warning(self, title, text + "\n\nThe query was NOT executed — fix the function use above.")
+        return True
+
+    def _make_function_reference(self):
+        """Build (but do not show) the ƒx reference dialog so tests/UI share
+        exactly one implementation. Returns (dlg, list_widget, desc, ...)."""
+        dialect = self._current_dialect()
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Function reference ƒx — {dialect} (every function with description)")
+        dlg.resize(920, 600)
+        lay = QVBoxLayout(dlg)
+        top_row = QHBoxLayout()
+        search = QLineEdit(); search.setPlaceholderText("Search functions (e.g. upper, year, len)…")
+        cat = QComboBox(); cat.addItems(["(all)"] + categories_for_dialect(dialect))
+        dbox = QComboBox()
+        for did, disp in list_dialects():
+            dbox.addItem(disp, did)
+        didx = dbox.findData(dialect)
+        if didx >= 0:
+            dbox.setCurrentIndex(didx)
+        top_row.addWidget(QLabel("Dialect:")); top_row.addWidget(dbox)
+        top_row.addWidget(cat); top_row.addWidget(search, 1)
+        lay.addLayout(top_row)
+        body = QHBoxLayout()
+        self._fn_ref_list = QListWidget()
+        self._fn_ref_list.setMinimumWidth(340)
+        self._fn_ref_desc = QTextBrowser()
+        body.addWidget(self._fn_ref_list, 1); body.addWidget(self._fn_ref_desc, 1)
+        lay.addLayout(body, 1)
+        btn_row = QHBoxLayout()
+        use_sel = QPushButton("Use for selected field")
+        use_where = QPushButton("Use in WHERE")
+        close_btn = QPushButton("Close")
+        btn_row.addWidget(use_sel); btn_row.addWidget(use_where); btn_row.addStretch(1); btn_row.addWidget(close_btn)
+        lay.addLayout(btn_row)
+        state = {"dlg": dlg, "list": self._fn_ref_list, "desc": self._fn_ref_desc,
+                 "search": search, "cat": cat, "dialect_box": dbox, "chosen": ""}
+
+        def cur_dialect():
+            return dbox.currentData() or dialect
+
+        def refresh():
+            d = cur_dialect()
+            cats = ["(all)"] + categories_for_dialect(d)
+            cur_cat = cat.currentText()
+            cat.blockSignals(True); cat.clear(); cat.addItems(cats)
+            cat.setCurrentText(cur_cat if cur_cat in cats else "(all)")
+            cat.blockSignals(False)
+            self._fn_ref_list.clear()
+            for spec in search_functions(search.text(), d, cat.currentText()):
+                item = QListWidgetItem(f"{self._fn_display(spec, d)}  [{spec.category}]")
+                item.setData(Qt.ItemDataRole.UserRole, spec.id)
+                item.setToolTip(spec.description)
+                self._fn_ref_list.addItem(item)
+            if self._fn_ref_list.count():
+                self._fn_ref_list.setCurrentRow(0)
+
+        def show_desc(row=None):
+            item = self._fn_ref_list.currentItem()
+            if item is None:
+                self._fn_ref_desc.setPlainText("No functions match.")
+                return
+            spec = get_function(item.data(Qt.ItemDataRole.UserRole), cur_dialect())
+            if spec:
+                self._fn_ref_desc.setPlainText(function_description_text(spec, cur_dialect()))
+
+        def apply(target):
+            item = self._fn_ref_list.currentItem()
+            if item is None:
+                return
+            fn_id = item.data(Qt.ItemDataRole.UserRole)
+            state["chosen"] = fn_id
+            if target == "select" and hasattr(self, "_fn_box"):
+                self._fn_box.blockSignals(True)
+                self._set_fn_combo(self._fn_box, fn_id, quiet=True)
+                self._fn_box.blockSignals(False)
+                self._on_fn_changed()
+            elif target == "where" and hasattr(self, "_gw_fn_box"):
+                self._gw_fn_box.blockSignals(True)
+                self._set_fn_combo(self._gw_fn_box, fn_id, quiet=True)
+                self._gw_fn_box.blockSignals(False)
+                self._update_where_fn_desc()
+            dlg.accept()
+
+        search.textChanged.connect(lambda _t: refresh())
+        cat.currentTextChanged.connect(lambda _t: refresh())
+        dbox.currentTextChanged.connect(
+            lambda _t: (dlg.setWindowTitle(
+                f"Function reference ƒx — {cur_dialect()} (every function with description)"), refresh()))
+        self._fn_ref_list.currentRowChanged.connect(lambda _r: show_desc())
+        self._fn_ref_list.itemDoubleClicked.connect(lambda _i: apply("select"))
+        use_sel.clicked.connect(lambda: apply("select"))
+        use_where.clicked.connect(lambda: apply("where"))
+        close_btn.clicked.connect(dlg.reject)
+        refresh()
+        self._fn_ref_state = state
+        return state
+
+    def _function_reference_dialog(self, target="select"):
+        state = self._make_function_reference()
+        state["dlg"].exec()
+        return state.get("chosen", "")
 
     def _on_table_selected(self, table):
         if not self.schema:
@@ -1172,6 +1573,17 @@ class MainWindow(QMainWindow):
 
     def _clear_selection(self):
         self._selection, self._aggregates, self._aliases = {}, {}, {}
+        self._sel_functions = {}
+        if hasattr(self, "_fn_box"):
+            self._fn_box.blockSignals(True)
+            self._set_fn_combo(self._fn_box, "", quiet=True)
+            self._fn_box.blockSignals(False)
+            self._fn_args_edit.clear()
+        if hasattr(self, "_gw_fn_box"):
+            self._gw_fn_box.blockSignals(True)
+            self._set_fn_combo(self._gw_fn_box, "", quiet=True)
+            self._gw_fn_box.blockSignals(False)
+            self._gw_fn_args_edit.clear()
         self._where, self._group_by, self._order_by = [], [], []
         self._where_list.clear(); self._group_list.clear()
         for card in self.diagram.cards.values():
@@ -1209,9 +1621,18 @@ class MainWindow(QMainWindow):
             value = [coerce(v) for v in value]
         else:
             value = coerce(value)
-        clause = WhereClause(table=t, column=c, operator=op, value=value)
+        fn = self._fn_combo_value(self._gw_fn_box) if hasattr(self, "_gw_fn_box") else ""
+        fn_args = self._parse_fn_args(self._gw_fn_args_edit.text()) if fn else []
+        clause = WhereClause(table=t, column=c, operator=op, value=value,
+                             function=fn, function_args=fn_args)
         self._where.append(clause)
-        self._where_list.addItem(f"{t}.{c} {op} {value}")
+        if fn:
+            spec = get_function(fn, self._current_dialect())
+            disp = fn_render_name(spec, self._current_dialect()) if spec else fn.upper()
+            extra = (", " + ", ".join(str(a) for a in fn_args)) if fn_args else ""
+            self._where_list.addItem(f"{disp}({t}.{c}{extra}) {op} {value}")
+        else:
+            self._where_list.addItem(f"{t}.{c} {op} {value}")
         self._rebuild_query()
 
     def _remove_where(self):
@@ -1322,6 +1743,7 @@ class MainWindow(QMainWindow):
                                          "-- Joins are resolved only through confirmed/virtual (or accepted inferred) relationships.")
             self._joins_list.clear()
             self._spec = None
+            self._function_issues = []
             return
         if not language_engine.is_nosql(dialect):
             self._maybe_choose_paths(dict(self._selection))
@@ -1339,6 +1761,9 @@ class MainWindow(QMainWindow):
         for s in spec.selects:
             s.aggregate = self._aggregates.get(s.key, "")
             s.alias = self._aliases.get(s.key, "")
+            fn_id, fn_args = self._sel_functions.get(s.key, ("", []))
+            s.function = fn_id
+            s.function_args = list(fn_args)
         spec.distinct = self._distinct_cb.isChecked()
         spec.where = list(self._where)
         spec.group_by = list(self._group_by)
@@ -1367,6 +1792,19 @@ class MainWindow(QMainWindow):
                          for s in joins_spec.selects],
                 limit=joins_spec.limit)
         self._spec = spec
+        # Identify function misuse (unknown / wrong dialect / wrong arg count /
+        # aggregate in WHERE / type mismatch …) inline — never silently.
+        try:
+            self._function_issues = validate_query_functions(spec, dialect, self.schema)
+        except Exception:
+            self._function_issues = []
+        _fn_errs = [i for i in self._function_issues if i.severity == "error"]
+        _fn_warns = [i for i in self._function_issues if i.severity != "error"]
+        if _fn_errs or _fn_warns:
+            _txt = " ".join(str(i) for i in (_fn_errs or _fn_warns))
+            self._gen_warn.setText("⚠ " + _txt)
+            if hasattr(self, "_fn_warn"):
+                self._fn_warn.setText("⚠ " + _txt)
         if language_engine.is_nosql(dialect):
             try:
                 sql = language_engine.generate(dialect, self.schema, spec)
@@ -1588,6 +2026,8 @@ class MainWindow(QMainWindow):
             "selection": {t: list(cols) for t, cols in self._selection.items()},
             "aggregates": [[t, c, v] for (t, c), v in self._aggregates.items()],
             "aliases": [[t, c, v] for (t, c), v in self._aliases.items()],
+            "sel_functions": [[t, c, fn, list(args)] for (t, c), (fn, args)
+                              in self._sel_functions.items()],
             "join_overrides": [[*k, v] for k, v in self._join_overrides.items()],
             "where": [asdict(w) for w in self._where],
             "group_by": [list(g) for g in self._group_by],
@@ -1617,6 +2057,13 @@ class MainWindow(QMainWindow):
                     self._selection[tname] = valid
         self._aggregates = {(t, c): v for t, c, v in data.get("aggregates") or []}
         self._aliases = {(t, c): v for t, c, v in data.get("aliases") or []}
+        self._sel_functions = {}
+        for entry in data.get("sel_functions") or []:
+            try:
+                t, c, fn, args = entry
+                self._sel_functions[(t, c)] = (fn, list(args or []))
+            except (TypeError, ValueError):
+                continue
         self._join_overrides = {(a, b, c2, d): v for a, b, c2, d, v in data.get("join_overrides") or []}
         self._where = [_where_from_dict(w) for w in data.get("where") or []]
         self._group_by = [tuple(g) for g in data.get("group_by") or []]
@@ -1628,6 +2075,11 @@ class MainWindow(QMainWindow):
                 self._where_list.addItem(
                     f"{w.table}.{w.column} {w.operator} (SELECT "
                     f"{sq.from_table}.{sq.selects[0].column if sq.selects else '?'} …)")
+            elif getattr(w, "function", ""):
+                _spec = get_function(w.function, data.get("dialect") or self._current_dialect())
+                _disp = fn_render_name(_spec, data.get("dialect") or self._current_dialect()) if _spec else w.function.upper()
+                _extra = (", " + ", ".join(str(a) for a in (w.function_args or []))) if getattr(w, "function_args", None) else ""
+                self._where_list.addItem(f"{_disp}({w.table}.{w.column}{_extra}) {w.operator} {w.value}")
             else:
                 self._where_list.addItem(f"{w.table}.{w.column} {w.operator} {w.value}")
         self._group_list.clear()
@@ -1655,6 +2107,10 @@ class MainWindow(QMainWindow):
         self._sync_selection_to_views()
         self._refresh_sel_list()
         self._refresh_field_combo()
+        self._on_sel_row_changed(self._sel_list.currentRow())
+        self._refresh_fn_combos()
+        for ed in self._all_editors():
+            ed.set_dialect(self._current_dialect())
         sqls = data.get("editor_sqls") or []
         if sqls:
             editors = self._all_editors()
@@ -1922,6 +2378,9 @@ class MainWindow(QMainWindow):
                     add(f"Index: {t.name}.{ix.name} ({', '.join(ix.columns)})", "table", t.name)
             for proc in getattr(self.schema, "procedures", []) or []:
                 add(f"Procedure: {proc}", "procedure", proc)
+            for fspec in functions_for_dialect(self._current_dialect()):
+                add(f"Function: {fn_render_name(fspec, self._current_dialect())} — {fspec.description}",
+                    "function", fspec.id)
             for rel in (list(self._confirmed) + list(self._virtual) + list(self._inferred)):
                 add(f"Relationship ({rel.kind}): {rel.from_table}.{rel.from_column} → "
                     f"{rel.to_table}.{rel.to_column}", "relationship", rel)
@@ -1987,6 +2446,14 @@ class MainWindow(QMainWindow):
                 self._tabs.setCurrentIndex(1)
             elif kind == "procedure":
                 self.statusBar().showMessage(f"Stored procedure: {payload} (see schema tree / docs export).")
+            elif kind == "function":
+                if hasattr(self, "_fn_box"):
+                    self._fn_box.blockSignals(True)
+                    self._set_fn_combo(self._fn_box, payload, quiet=True)
+                    self._fn_box.blockSignals(False)
+                    self._on_fn_changed()
+                    self._fn_box.setFocus()
+                self.statusBar().showMessage("Function loaded into the builder picker — see its description there.")
 
         edit.textChanged.connect(refresh)
         results.itemDoubleClicked.connect(lambda _i: activate())
@@ -2005,8 +2472,10 @@ class MainWindow(QMainWindow):
 
     def _new_editor_tab(self):
         ed = SqlEditor(dark=self._dark)
+        ed.set_dialect(self._current_dialect())
         if self.schema:
             ed.set_schema(self.schema)
+            ed.set_dialect(self._current_dialect())
         idx = self._editor_tabs.addTab(ed, f"Query {self._editor_tabs.count()+1}")
         self._editor_tabs.setCurrentIndex(idx)
         return ed
@@ -2031,6 +2500,11 @@ class MainWindow(QMainWindow):
     def _execute_active_editor(self):
         ed = self._active_editor()
         if ed:
+            dialect = self._current_dialect()
+            issues = lint_sql(ed.current_sql(), dialect) if not language_engine.is_nosql(dialect) else []
+            self._function_issues = issues
+            if self._show_function_errors(issues):
+                return
             self._execute_sql(ed.current_sql())
 
     def _execute_generated(self):
@@ -2041,6 +2515,13 @@ class MainWindow(QMainWindow):
         literal SQL stays visible in the Generated tab and in history.
         NoSQL dialects go through language_engine.extract_runnable()."""
         dialect = self._dialect_box.currentData() or "sqlite"
+        # Never execute a query whose functions are invalid — identify the
+        # errors first (unknown / wrong dialect / wrong args / aggregate in WHERE).
+        if self._spec is not None:
+            issues = validate_query_functions(self._spec, dialect, self.schema)
+            self._function_issues = issues
+            if self._show_function_errors(issues):
+                return
         display_sql = self._generated.toPlainText()
         if self._spec is not None and not language_engine.is_nosql(dialect):
             try:

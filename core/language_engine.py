@@ -10,6 +10,7 @@ Register more with register_language(dialect_id, fn).
 """
 from __future__ import annotations
 import json
+from core.function_catalog import get_function, validate_function
 from core.models import Schema
 from core.query_builder import QuerySpec
 
@@ -130,20 +131,79 @@ def _join_alias_map(spec: QuerySpec) -> dict:
     return out
 
 
+def _mongo_expr(fn_key, path: str, extra_args=()):
+    """Mongo expression for a scalar function on field `path` (no leading $):
+    UPPER -> {"$toUpper": "$name"}, ROUND(x,2) -> {"$round": ["$x", 2]},
+    COALESCE(x, 'n/a') -> {"$ifNull": ["$x", "n/a"]}, etc."""
+    spec = get_function(fn_key, "mongodb")
+    op = (spec.mongo_op if spec and spec.mongo_op else str(fn_key))
+    field_ref = "$" + path
+    extras = list(extra_args or ())
+    if op in ("$trim", "$ltrim", "$rtrim"):
+        return {op: {"input": field_ref}}
+    if op in ("$concat",):
+        return {op: [field_ref, *[str(a) for a in extras]]}
+    if op in ("$pow", "$mod", "$ifNull", "$substrCP", "$replaceOne"):
+        return {op: [field_ref, *extras]}
+    if op == "$round" and extras:
+        return {op: [field_ref, extras[0]]}
+    return {op: field_ref}
+
+
+def _check_builder_functions(dialect: str, spec: QuerySpec, label: str):
+    """Raise ValueError with the catalogue's error text when a builder
+    function/aggregate use is invalid for this language — never silently
+    drop the function from the generated output."""
+    for s in spec.selects or []:
+        if getattr(s, "aggregate", ""):
+            errs = [i for i in validate_function(dialect, s.aggregate, "select", 1)
+                    if i.severity == "error"]
+            if errs:
+                raise ValueError(f"{label}: {errs[0].message} {errs[0].suggestion}".strip())
+        if getattr(s, "function", ""):
+            fn_spec = get_function(s.function, dialect)
+            is_agg = bool(fn_spec and fn_spec.aggregate)
+            errs = [i for i in validate_function(
+                        dialect, s.function, "select" if not is_agg else "select",
+                        1 + len(getattr(s, "function_args", []) or []),
+                        check_builder=not is_agg)
+                    if i.severity == "error"]
+            if errs:
+                raise ValueError(f"{label}: {errs[0].message} {errs[0].suggestion}".strip())
+    for w in spec.where or []:
+        if getattr(w, "function", ""):
+            errs = [i for i in validate_function(
+                        dialect, w.function, "where",
+                        1 + len(getattr(w, "function_args", []) or []),
+                        check_builder=True)
+                    if i.severity == "error"]
+            if errs:
+                raise ValueError(f"{label}: {errs[0].message} {errs[0].suggestion}".strip())
+
+
 def _project(spec: QuerySpec, alias_map: dict | None = None) -> dict:
     alias_map = alias_map or _join_alias_map(spec)
     proj = {"_id": 0}
     for s in spec.selects:
         key = s.alias or s.column
         # Columns from a joined collection live under its $lookup alias.
-        src = f"${alias_map[s.table]}.{s.column}" if s.table in alias_map else f"${s.column}"
-        proj[key] = src
+        path = f"{alias_map[s.table]}.{s.column}" if s.table in alias_map else s.column
+        if getattr(s, "function", ""):
+            fn_spec = get_function(s.function, "mongodb")
+            if fn_spec is not None and fn_spec.aggregate:
+                proj[key] = f"${path}"  # accumulator handled by $group path; kept simple
+            else:
+                proj[key] = _mongo_expr(s.function, path,
+                                        getattr(s, "function_args", []) or [])
+        else:
+            proj[key] = f"${path}"
     return proj
 
 
 @register_language("mongodb")
 def _mongo(schema: Schema, spec: QuerySpec) -> str:
     _reject_subqueries(spec, "MongoDB")
+    _check_builder_functions("mongodb", spec, "MongoDB")
     stages = []
     alias_map = _join_alias_map(spec)
     # $lookup for each join FIRST (so $match/$project can use joined paths).
@@ -162,15 +222,42 @@ def _mongo(schema: Schema, spec: QuerySpec) -> str:
                                    "as": alias_map[to_table]}})
     if spec.where:
         match = {}
+        fn_clauses = []
         for w in spec.where:
             field = f"{alias_map[w.table]}.{w.column}" if w.table in alias_map else w.column
+            if getattr(w, "function", ""):
+                fn_clauses.append((w, field))
+                continue
             opmap = {"=": "$eq", "<>": "$ne", "<": "$lt", "<=": "$lte", ">": "$gt", ">=": "$gte",
                      "LIKE": "$regex", "IN": "$in"}
             if w.operator.upper() in ("IS NULL", "IS NOT NULL"):
                 match[field] = None if w.operator.upper() == "IS NULL" else {"$ne": None}
             else:
                 match[field] = {opmap.get(w.operator, "$eq"): w.value}
-        stages.append({"$match": match})
+        if match:
+            stages.append({"$match": match})
+        # Function conditions need $expr (they compare a computed expression,
+        # not a stored field): WHERE UPPER(name)='ADA' ->
+        # {"$expr": {"$eq": [{"$toUpper": "$name"}, "ADA"]}}
+        _opmap = {"=": "$eq", "<>": "$ne", "<": "$lt", "<=": "$lte", ">": "$gt", ">=": "$gte"}
+        for w, field in fn_clauses:
+            expr = _mongo_expr(w.function, field, getattr(w, "function_args", []) or [])
+            op = w.operator.upper()
+            if op == "IS NULL":
+                cond = {"$eq": [expr, None]}
+            elif op == "IS NOT NULL":
+                cond = {"$ne": [expr, None]}
+            elif op == "LIKE":
+                cond = {"$regexMatch": {"input": expr, "regex": str(w.value)}}
+            elif op == "IN":
+                vals = w.value if isinstance(w.value, (list, tuple)) else [w.value]
+                cond = {"$in": [expr, list(vals)]}
+            elif op == "BETWEEN":
+                lo, hi = (list(w.value) + ["", ""])[:2] if isinstance(w.value, (list, tuple)) else (w.value, w.value)
+                cond = {"$and": [{"$gte": [expr, lo]}, {"$lte": [expr, hi]}]}
+            else:
+                cond = {_opmap.get(w.operator, "$eq"): [expr, w.value]}
+            stages.append({"$match": {"$expr": cond}})
     proj = _project(spec, alias_map)
     if spec.group_by:
         gid = {c: f"${c}" for _t, c in spec.group_by}
@@ -199,6 +286,7 @@ def _mongo(schema: Schema, spec: QuerySpec) -> str:
 @register_language("redis")
 def _redis(schema: Schema, spec: QuerySpec) -> str:
     _reject_subqueries(spec, "Redis")
+    _check_builder_functions("redis", spec, "Redis")
     lines = ["# Redis: browse keys, then read values by type (no SQL joins exist in Redis)"]
     pat = "*"
     for w in spec.where:
@@ -219,6 +307,7 @@ def _redis(schema: Schema, spec: QuerySpec) -> str:
 @register_language("elasticsearch")
 def _elastic(schema: Schema, spec: QuerySpec) -> str:
     _reject_subqueries(spec, "Elasticsearch")
+    _check_builder_functions("elasticsearch", spec, "Elasticsearch")
     must = []
     for w in spec.where:
         if w.operator == "=":
@@ -239,21 +328,36 @@ def _elastic(schema: Schema, spec: QuerySpec) -> str:
         body["sort"] = [{o.column: o.direction.lower()} for o in spec.order_by]
     if spec.limit:
         body["size"] = spec.limit
-    agg_fields = [s for s in spec.selects if s.aggregate]
+    def _es_agg_name(s) -> str:
+        raw = (s.aggregate or getattr(s, "function", "") or "").lower()
+        fspec = get_function(raw, "elasticsearch")
+        if fspec is not None:
+            return (fspec.names.get("elasticsearch")
+                    or ("value_count" if fspec.id == "count" else raw))
+        return "value_count" if raw == "count" else raw
+
+    agg_fields = [s for s in spec.selects if s.aggregate or (
+        getattr(s, "function", "")
+        and (lambda sp: sp is not None and sp.aggregate)(get_function(s.function, "elasticsearch")))]
     if agg_fields:
         aggs = {}
         for s in agg_fields:
-            aggs[f"{s.aggregate.lower()}_{s.column}"] = {
-                s.aggregate.lower(): {"field": s.column}}
+            aname = _es_agg_name(s)
+            aggs[f"{aname}_{s.column}"] = {aname: {"field": s.column}}
         body["aggs"] = aggs
     idx = spec.from_table or "<index>"
     return (f"// Elasticsearch Query DSL for index: {idx}\n"
             f"GET {idx}/_search\n" + json.dumps(body, indent=2))
 
 
+def _cql_lit(v) -> str:
+    return f"'{str(v).replace(chr(39), chr(39) * 2)}'" if isinstance(v, str) else repr(v)
+
+
 @register_language("cassandra")
 def _cql(schema: Schema, spec: QuerySpec) -> str:
     _reject_subqueries(spec, "Cassandra")
+    _check_builder_functions("cassandra", spec, "Cassandra")
     if spec.joins:
         raise ValueError("Cassandra CQL has no JOINs. Query one table at a time "
                          "(remove columns from other tables) — DBUniverse will not invent a join.")
@@ -262,6 +366,10 @@ def _cql(schema: Schema, spec: QuerySpec) -> str:
         expr = s.column
         if s.aggregate:
             expr = f"{s.aggregate}({s.column})"
+        if getattr(s, "function", ""):
+            from core.function_catalog import render_function_expr as _rfe
+            expr = _rfe(s.function, expr, "cassandra",
+                        [_cql_lit(a) for a in (getattr(s, "function_args", []) or [])])
         if s.alias:
             expr += f" AS {s.alias}"
         cols.append(expr)
@@ -272,8 +380,13 @@ def _cql(schema: Schema, spec: QuerySpec) -> str:
             if w.operator.upper() in ("IS NULL", "IS NOT NULL"):
                 continue  # CQL: no IS NULL predicates on columns
             val = w.value
-            lit = f"'{str(val).replace(chr(39), chr(39)*2)}'" if isinstance(val, str) else repr(val)
-            conds.append(f"{w.column} {w.operator} {lit}")
+            lit = _cql_lit(val)
+            col = w.column
+            if getattr(w, "function", ""):
+                from core.function_catalog import render_function_expr as _rfe
+                col = _rfe(w.function, col, "cassandra",
+                           [_cql_lit(a) for a in (getattr(w, "function_args", []) or [])])
+            conds.append(f"{col} {w.operator} {lit}")
         if conds:
             sql += " WHERE " + " AND ".join(conds)
     if spec.limit:
